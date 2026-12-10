@@ -1,0 +1,76 @@
+[project]
+name = "mcp-authz-probe"
+dynamic = ["version"]
+description = "Black-box auditor for the authorization layer of remote MCP (Model Context Protocol) servers."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "Yash Vadukiya" }]
+keywords = ["mcp", "oauth", "security", "authorization", "scanner", "rfc9728", "rfc8707"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Typing :: Typed",
+]
+dependencies = [
+    "pydantic>=2.9,<3",
+    "typer>=0.15,<1",
+]
+
+[project.urls]
+Repository = "https://github.com/Mr-Yash-01/mcp-authz-probe"
+Issues = "https://github.com/Mr-Yash-01/mcp-authz-probe/issues"
+
+[project.scripts]
+mcp-authz-probe = "mcp_authz_probe.cli:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/mcp_authz_probe/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcp_authz_probe"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "B", "UP", "S", "BLE", "A", "C4", "RET", "SIM", "PT", "RUF", "N", "PL",
+]
+ignore = ["PLR0913"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004", "PLC0415"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+plugins = ["pydantic.mypy"]
+python_version = "3.12"
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers --cov=mcp_authz_probe --cov-report=term-missing --cov-fail-under=90"
+testpaths = ["tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["mcp_authz_probe"]

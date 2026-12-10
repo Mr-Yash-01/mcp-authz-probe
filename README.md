@@ -1,0 +1,91 @@
+# mcp-authz-probe
+
+**Black-box auditor for the authorization layer of remote MCP servers.**
+
+Remote [Model Context Protocol](https://modelcontextprotocol.io) servers (the tool endpoints that AI
+agents call) are OAuth 2.1 *resource servers*. The
+[MCP authorization spec](https://modelcontextprotocol.io/specification/latest/basic/authorization)
+says they must publish RFC 9728 Protected Resource Metadata, must only accept tokens whose audience
+is themselves (RFC 8707), and must never accept or pass through tokens issued for other resources.
+A run of High-severity MCP SDK advisories in 2025-2026 shows this goes wrong in practice.
+
+`mcp-authz-probe` tests a running MCP server from the outside, the way an attacker would, and tells
+you which of those rules it breaks, with the spec reference and the fix for each finding.
+
+> **Status: pre-alpha (Day 1 of 18).** The CLI, finding model and check framework are in place.
+> No checks are registered yet, so a scan currently reports "No checks ran".
+
+## Authorised use only
+
+Only scan servers you own or have written permission to test. Passive checks send ordinary
+unauthenticated requests. *Active* checks (coming soon) send crafted and foreign tokens; they are
+off by default and need `--active` (plus an explicit authorisation flag for non-loopback targets).
+
+## Quick start
+
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+
+```bash
+git clone https://github.com/Mr-Yash-01/mcp-authz-probe
+cd mcp-authz-probe
+uv sync
+uv run mcp-authz-probe version
+uv run mcp-authz-probe checks
+uv run mcp-authz-probe scan https://mcp.example.com/mcp
+```
+
+Useful options for `scan`:
+
+| Option | Meaning |
+| --- | --- |
+| `--only PRM,TOK-005` | Run only these checks or check families (repeatable, comma-separated). Typos are an error, never a silent no-op. |
+| `--active` | Enable active checks (crafted tokens). |
+| `--fail-on high` | Lowest severity that makes the exit code 1 (`info`, `low`, `medium`, `high`, `critical`). |
+| `--timeout 10` | Per-request timeout in seconds. |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Scan finished, nothing at or above `--fail-on` |
+| 1 | At least one failed check at or above `--fail-on` |
+| 2 | Bad input (invalid URL, unknown check id, bad option) |
+| 3 | At least one check could not finish (reported as `error`) |
+
+## Planned checks (v1)
+
+| Family | What it tests |
+| --- | --- |
+| `PRM-*` | 401 challenge with `resource_metadata`; RFC 9728 metadata reachable and its `resource` equal to the server URL; HTTPS authorization servers; no wildcard or `offline_access` scopes |
+| `ASM-*` | Authorization-server metadata discoverable with an exact `issuer`; PKCE `S256`; RFC 9207 `iss` parameter; client registration posture |
+| `TLS-*` | HTTPS and HSTS for non-loopback servers |
+| `TOK-*` | Garbage, `alg: none`, unknown-key, expired, **wrong-audience** and query-string tokens are rejected; low-scope tokens get `403 insufficient_scope` |
+| `ORI-*` | Foreign `Origin` and cross-site `text/plain` requests rejected (DNS rebinding) |
+| `RED-*` | No cross-origin redirects on MCP and metadata endpoints |
+
+Output formats planned: console, JSON and SARIF 2.1.0 (for GitHub code scanning), plus a free local
+Docker lab with a hardened and a deliberately vulnerable MCP server.
+
+## How the probe protects you
+
+- Target URLs are validated before anything is sent: http(s) only, no embedded credentials, no
+  fragments, no control characters; hosts are normalised so spelling tricks do not change results.
+- All text that comes from the scanned server is sanitised before printing (terminal escape codes
+  and Unicode bidi controls are removed).
+- One crashing check is reported as `error` and never stops the scan or hides itself.
+
+## Development
+
+```bash
+uv sync
+uv run ruff check . && uv run ruff format --check .
+uv run mypy
+uv run pytest
+```
+
+See [`docs/devlog/`](docs/devlog/) for the day-by-day build log and [SECURITY.md](SECURITY.md) to
+report a vulnerability.
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE).

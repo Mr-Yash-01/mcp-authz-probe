@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+
+# Tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Secrets: never commit these
+.env
+.env.*
+*.pem
+*.key
+*.p12
+tokens*.txt
+
+# Scan output
+reports/
+*.sarif
+scan-*.json
+
+# Editors
+.vscode/
+.idea/
