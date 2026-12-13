@@ -11,7 +11,7 @@ from mcp_authz_probe.checks.registry import REGISTRY, CheckRegistry, RegistryErr
 from mcp_authz_probe.context import DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S, ScanContext
 from mcp_authz_probe.models import Severity, Status
 from mcp_authz_probe.runner import EXIT_USAGE, ScanResult, run_scan
-from mcp_authz_probe.target import TargetError, parse_target
+from mcp_authz_probe.target import TargetError, parse_host, parse_target
 from mcp_authz_probe.text import safe_text
 
 app = typer.Typer(
@@ -74,7 +74,7 @@ def list_checks() -> None:
 
 
 @app.command()
-def scan(
+def scan(  # noqa: PLR0917 - typer options, always passed by name
     url: Annotated[str, typer.Argument(help="MCP endpoint URL, e.g. https://mcp.example.com/mcp")],
     only: Annotated[
         list[str] | None,
@@ -94,12 +94,20 @@ def scan(
         float,
         typer.Option("--timeout", min=0.1, max=MAX_TIMEOUT_S, help="Per-request timeout (s)."),
     ] = DEFAULT_TIMEOUT_S,
+    allow_private_host: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--allow-private-host",
+            help="Hostname that may be on a private network (repeatable). Others are refused.",
+        ),
+    ] = None,
 ) -> None:
     """Scan one MCP server URL."""
     try:
         target = parse_target(url)
+        private_hosts = frozenset(parse_host(host) for host in allow_private_host or [])
     except TargetError as exc:
-        typer.echo(f"error: invalid URL: {exc}", err=True)
+        typer.echo(f"error: invalid URL or host: {exc}", err=True)
         raise typer.Exit(EXIT_USAGE) from None
     try:
         selected = _registry.select(_split_only(only))
@@ -107,7 +115,13 @@ def scan(
         typer.echo(f"error: {safe_text(exc, max_len=200)}", err=True)
         raise typer.Exit(EXIT_USAGE) from None
 
-    ctx = ScanContext(target=target, active=active, timeout_s=timeout, fail_on=fail_on)
+    ctx = ScanContext(
+        target=target,
+        active=active,
+        timeout_s=timeout,
+        fail_on=fail_on,
+        private_hosts=private_hosts,
+    )
     typer.echo(f"mcp-authz-probe {__version__}  target: {target.url}")
     result = run_scan(ctx, selected)
     _print_result(result)

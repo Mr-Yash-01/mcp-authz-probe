@@ -9,13 +9,16 @@ must not make two spellings of the same server look different.
 from __future__ import annotations
 
 import ipaddress
+import re
 from dataclasses import dataclass
 from typing import Final
-from urllib.parse import SplitResult, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
 MAX_URL_LENGTH: Final = 2048
 ALLOWED_SCHEMES: Final = frozenset({"http", "https"})
 DEFAULT_PORTS: Final = {"http": 80, "https": 443}
+
+_NUMERIC_LABEL_RE: Final = re.compile(r"[0-9]+|0x[0-9a-f]*", re.IGNORECASE)
 
 
 class TargetError(ValueError):
@@ -57,8 +60,7 @@ def _reject_unsafe_characters(raw: str) -> None:
             raise TargetError("URL must not contain backslashes")
 
 
-def _normalise_host(parts: SplitResult) -> str:
-    host = parts.hostname
+def _normalise_host(host: str | None) -> str:
     if not host:
         raise TargetError("URL must include a host")
     host = host.rstrip(".")
@@ -75,6 +77,9 @@ def _normalise_host(parts: SplitResult) -> str:
     except UnicodeError as exc:
         raise TargetError("URL host is not a valid hostname") from exc
     labels = ascii_host.split(".")
+    if _NUMERIC_LABEL_RE.fullmatch(labels[-1]):
+        # 2130706433, 0x7f.1 and 0177.0.0.1 all mean 127.0.0.1 to the C library.
+        raise TargetError("URL host is an IP address in a non-standard form")
     for label in labels:
         if not label or len(label) > 63:  # noqa: PLR2004 - DNS label limit
             raise TargetError("URL host is not a valid hostname")
@@ -83,6 +88,23 @@ def _normalise_host(parts: SplitResult) -> str:
         if not all(c.isalnum() or c in "-_" for c in label):
             raise TargetError("URL host is not a valid hostname")
     return ascii_host.lower()
+
+
+def parse_host(raw: str) -> str:
+    """Validate a bare hostname or IP address and return its canonical form."""
+    _reject_unsafe_characters(raw)
+    bare = raw[1:-1] if raw.startswith("[") and raw.endswith("]") else raw
+    if any(ch in bare for ch in "/@?#[]") or (":" in bare and not _is_ip(bare)):
+        raise TargetError("expected a hostname without scheme, port or path")
+    return _normalise_host(bare)
+
+
+def _is_ip(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
 
 
 def is_loopback_host(host: str) -> bool:
@@ -125,7 +147,7 @@ def parse_target(raw: str) -> Target:
     if parts.fragment or raw.endswith("#"):
         raise TargetError("URL must not contain a fragment (#...)")
 
-    host = _normalise_host(parts)
+    host = _normalise_host(parts.hostname)
     try:
         explicit_port = parts.port
     except ValueError as exc:

@@ -9,7 +9,13 @@ from typing import Final
 
 from mcp_authz_probe.checks.base import Check
 from mcp_authz_probe.context import ScanContext
-from mcp_authz_probe.models import Finding, Severity, Status
+from mcp_authz_probe.models import (
+    MAX_DETAIL,
+    MAX_EVIDENCE_ITEM,
+    Finding,
+    Severity,
+    Status,
+)
 from mcp_authz_probe.target import Target
 from mcp_authz_probe.text import safe_text
 
@@ -91,8 +97,26 @@ def _output_problem(check_cls: type[Check], produced: list[Finding]) -> str | No
     return None
 
 
+def _redacted(ctx: ScanContext, finding: Finding) -> Finding:
+    """Remove tokens from the parts of a finding that can quote the server."""
+    clean = ctx.http.redactor.clean
+    return finding.model_copy(
+        update={
+            "detail": clean(finding.detail)[:MAX_DETAIL],
+            "evidence": tuple(clean(item)[:MAX_EVIDENCE_ITEM] for item in finding.evidence),
+        }
+    )
+
+
 def run_check(ctx: ScanContext, check_cls: type[Check]) -> list[Finding]:
-    """Run one check; never raises for an ordinary exception inside the check."""
+    """Run one check; never raises for an ordinary exception inside the check.
+
+    Every finding is redacted here, so a check cannot leak a token by accident.
+    """
+    return [_redacted(ctx, finding) for finding in _run_check(ctx, check_cls)]
+
+
+def _run_check(ctx: ScanContext, check_cls: type[Check]) -> list[Finding]:
     if check_cls.active and not ctx.active:
         return [_skipped_finding(check_cls, "active check: re-run with --active to enable")]
     try:

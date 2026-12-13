@@ -7,6 +7,7 @@ from typing import Any, ClassVar
 from mcp_authz_probe.checks.base import Check
 from mcp_authz_probe.context import ScanContext
 from mcp_authz_probe.models import Finding, Severity, Status
+from mcp_authz_probe.redact import Secret
 from mcp_authz_probe.runner import (
     EXIT_FINDINGS,
     EXIT_INCOMPLETE,
@@ -119,3 +120,28 @@ def test_result_keeps_target_and_threshold(ctx: ScanContext) -> None:
     assert result.target is ctx.target
     assert result.fail_on is Severity.HIGH
     assert result.errors == ()
+
+
+def test_findings_are_redacted_even_when_shortened(ctx: ScanContext) -> None:
+    token = "opaque-token-value-123"  # noqa: S105 - test value
+
+    class Leaky(Check):
+        id: ClassVar[str] = "TOK-001"
+        title: ClassVar[str] = "Quotes the server"
+        severity: ClassVar[Severity] = Severity.HIGH
+        spec_refs: ClassVar[tuple[str, ...]] = ("OAuth 2.1",)
+        remediation: ClassVar[str] = "Do not echo tokens."
+
+        def run(self, ctx: ScanContext) -> Sequence[Finding]:
+            cut = "x" * 1990 + token
+            return [self.failed(f"server echoed {token}", evidence=[token, cut])]
+
+    class LeakyCrash(Leaky):
+        def run(self, ctx: ScanContext) -> Sequence[Finding]:
+            raise RuntimeError(f"bad token {token}")
+
+    ctx.http.redactor.add(Secret(token))
+    for check in (Leaky, LeakyCrash):
+        dumped = run_check(ctx, check)[0].model_dump_json()
+        assert token[:9] not in dumped
+        assert "sha256:" in dumped

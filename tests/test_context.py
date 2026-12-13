@@ -4,6 +4,7 @@ import pytest
 
 from mcp_authz_probe.context import MAX_TIMEOUT_S, ScanContext
 from mcp_authz_probe.models import Severity
+from mcp_authz_probe.safehttp import BlockedError
 from mcp_authz_probe.target import parse_target
 
 
@@ -23,3 +24,13 @@ def test_context_is_frozen() -> None:
     ctx = ScanContext(target=parse_target("https://example.com/"))
     with pytest.raises(AttributeError):
         ctx.active = True  # type: ignore[misc]
+
+
+def test_http_client_uses_the_context_settings() -> None:
+    ctx = ScanContext(
+        target=parse_target("https://example.com/"),
+        private_hosts=frozenset({"idp.corp.example"}),
+        resolver=lambda _h, _p, _t: ["10.0.0.1"],
+    )
+    with pytest.raises(BlockedError, match="private address"):
+        ctx.http.get("https://example.com/")

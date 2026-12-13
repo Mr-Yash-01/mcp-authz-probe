@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import pytest
 
-from mcp_authz_probe.target import MAX_URL_LENGTH, TargetError, is_loopback_host, parse_target
+from mcp_authz_probe.target import (
+    MAX_URL_LENGTH,
+    TargetError,
+    is_loopback_host,
+    parse_host,
+    parse_target,
+)
 
 
 @pytest.mark.parametrize(
@@ -65,6 +71,11 @@ def test_origin_default_port_and_ipv6() -> None:
         ("https://exa$mple.com/", "hostname"),
         ("https://" + "a" * 64 + ".com/", "hostname"),
         ("http://[::1/", "parsed"),
+        ("http://2130706433/", "non-standard"),
+        ("http://0x7f000001/", "non-standard"),
+        ("http://0x7f.0x1/", "non-standard"),
+        ("http://0177.0.0.1/", "non-standard"),
+        ("http://127.1/", "non-standard"),
     ],
 )
 def test_rejects_bad_urls(raw: str, message: str) -> None:
@@ -107,3 +118,24 @@ def test_non_loopback_hosts(host: str) -> None:
 def test_loopback_flag_on_target() -> None:
     assert parse_target("http://localhost:8000/mcp").is_loopback
     assert parse_target("http://[::1]/").is_loopback
+
+
+@pytest.mark.parametrize(
+    ("raw", "host"),
+    [
+        ("IdP.Corp.Example.", "idp.corp.example"),
+        ("10.0.0.5", "10.0.0.5"),
+        ("[fd00::1]", "fd00::1"),
+        ("FD00:0::1", "fd00::1"),
+    ],
+)
+def test_parse_host(raw: str, host: str) -> None:
+    assert parse_host(raw) == host
+
+
+@pytest.mark.parametrize(
+    "raw", ["", "https://a.example", "a.example:443", "a.example/x", "u@a.example", "a b", "127.1"]
+)
+def test_parse_host_rejects(raw: str) -> None:
+    with pytest.raises(TargetError):
+        parse_host(raw)

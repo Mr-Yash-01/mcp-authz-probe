@@ -121,3 +121,16 @@ def test_registry_fixture_isolated(cli_registry: CheckRegistry) -> None:
     from mcp_authz_probe.checks.registry import REGISTRY
 
     assert cli_registry is not REGISTRY
+
+
+@pytest.mark.usefixtures("empty_cli_registry")
+def test_allow_private_host_is_accepted() -> None:
+    args = ["scan", "https://example.com/mcp", "--allow-private-host", "idp.corp.example"]
+    assert runner.invoke(app, args).exit_code == 0
+
+
+def test_allow_private_host_must_be_a_bare_host() -> None:
+    args = ["scan", "https://example.com/mcp", "--allow-private-host", "https://idp.corp/"]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 2
+    assert "expected a hostname" in result.output

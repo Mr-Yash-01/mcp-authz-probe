@@ -12,8 +12,9 @@ A run of High-severity MCP SDK advisories in 2025-2026 shows this goes wrong in 
 `mcp-authz-probe` tests a running MCP server from the outside, the way an attacker would, and tells
 you which of those rules it breaks, with the spec reference and the fix for each finding.
 
-> **Status: pre-alpha (Day 1 of 18).** The CLI, finding model and check framework are in place.
-> No checks are registered yet, so a scan currently reports "No checks ran".
+> **Status: pre-alpha (Day 2 of 18).** The CLI, finding model, check framework and the locked-down
+> HTTP client are in place. No checks are registered yet, so a scan currently reports
+> "No checks ran" and sends nothing.
 
 ## Authorised use only
 
@@ -41,7 +42,8 @@ Useful options for `scan`:
 | `--only PRM,TOK-005` | Run only these checks or check families (repeatable, comma-separated). Typos are an error, never a silent no-op. |
 | `--active` | Enable active checks (crafted tokens). |
 | `--fail-on high` | Lowest severity that makes the exit code 1 (`info`, `low`, `medium`, `high`, `critical`). |
-| `--timeout 10` | Per-request timeout in seconds. |
+| `--timeout 10` | Time limit in seconds for one whole request (DNS, connect, TLS and body together). |
+| `--allow-private-host idp.corp.example` | Let this one hostname be on a private network (repeatable). Needed to scan an intranet server or one that uses an internal identity provider. |
 
 ## Exit codes
 
@@ -68,11 +70,27 @@ Docker lab with a hardened and a deliberately vulnerable MCP server.
 
 ## How the probe protects you
 
-- Target URLs are validated before anything is sent: http(s) only, no embedded credentials, no
-  fragments, no control characters; hosts are normalised so spelling tricks do not change results.
-- All text that comes from the scanned server is sanitised before printing (terminal escape codes
-  and Unicode bidi controls are removed).
-- One crashing check is reported as `error` and never stops the scan or hides itself.
+The server under test chooses several of the URLs the probe has to fetch, so the probe treats every
+URL as hostile:
+
+- **No pivoting into your network (SSRF).** Private, loopback, link-local and cloud-metadata
+  addresses are refused, including ones wrapped in IPv6 (IPv4-mapped, NAT64, 6to4, Teredo, ISATAP)
+  and odd spellings such as `http://2130706433/`. If the target itself is on `localhost`, loopback
+  names are allowed. Link-local and metadata addresses are never allowed, by any option.
+- **DNS pinning.** The probe connects to the exact address it checked, and keeps it for the whole
+  scan. Certificates are still verified against the hostname.
+- **Redirects are never automatic.** When a check follows one, every hop is checked again, and a
+  step from https down to http is refused.
+- **Limits.** One deadline per request, 1 MiB per response, 200 requests per scan, no compressed
+  bodies.
+- **Tokens stay put.** A token is sent only to the target's own origin, never to a URL found in
+  metadata. Findings, errors and logs show a short hash instead.
+- **Clean output.** Terminal escape codes and Unicode bidi controls from the server are removed.
+- **No silent gaps.** A crashing check is reported as `error`; it never looks like a pass.
+
+Known limits: proxy environment variables are ignored on purpose, so the probe needs direct access
+to the target. A NAT64 gateway with a custom (operator-chosen) prefix cannot be recognised from the
+address alone.
 
 ## Development
 
