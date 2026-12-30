@@ -285,6 +285,20 @@ def test_redirect_to_a_bad_place_is_refused(server: RawServer, location: str) ->
     assert len(server.requests) == 1
 
 
+def test_token_is_never_resent_across_a_redirect(server: RawServer) -> None:
+    # Same bug class as CVE-2026-126533 (a client forwarding its bearer token to
+    # wherever a 302 points): a token request is never followed, and the
+    # redirect-following method takes no token and refuses an Authorization header.
+    server.routes["/mcp"] = redirect("/elsewhere")
+    client = client_for(server)
+    response = client.request("POST", server.url("/mcp"), token=Secret(TOKEN))
+    assert response.is_redirect
+    assert len(server.requests) == 1
+    with pytest.raises(BlockedError, match="authorization"):
+        client.get_following(server.url("/mcp"), headers={"Authorization": f"Bearer {TOKEN}"})
+    assert len(server.requests) == 1
+
+
 def test_redirect_loop_stops(server: RawServer) -> None:
     server.routes["/a"] = redirect("/a")
     with pytest.raises(BlockedError, match="more than 2 redirects"):

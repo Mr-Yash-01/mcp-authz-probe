@@ -47,6 +47,11 @@ class Target:
     def is_https(self) -> bool:
         return self.scheme == "https"
 
+    @property
+    def query(self) -> str:
+        """The query string without ``?`` (empty if there is none)."""
+        return urlsplit(self.url).query
+
 
 def _reject_unsafe_characters(raw: str) -> None:
     for ch in raw:

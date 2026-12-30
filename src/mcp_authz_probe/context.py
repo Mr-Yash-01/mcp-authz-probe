@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from mcp_authz_probe.models import Severity
 from mcp_authz_probe.netguard import Resolver, system_resolver
@@ -26,6 +28,8 @@ class ScanContext:
     resolver: Resolver = system_resolver
     #: The only network access a check may use.
     http: SafeHttp = field(init=False, repr=False, compare=False)
+    #: Shared results (for example the 401 probe) so two checks do not repeat a request.
+    _cache: dict[str, Any] = field(init=False, repr=False, compare=False, default_factory=dict)
 
     def __post_init__(self) -> None:
         if not 0 < self.timeout_s <= MAX_TIMEOUT_S:
@@ -37,3 +41,14 @@ class ScanContext:
             resolver=self.resolver,
         )
         object.__setattr__(self, "http", client)
+
+    def cached[T](self, key: str, compute: Callable[[], T]) -> T:
+        """Return the stored result for ``key``, computing it on first use.
+
+        Only successful results are stored: if ``compute`` raises, the next
+        caller tries again.
+        """
+        if key not in self._cache:
+            self._cache[key] = compute()
+        result: T = self._cache[key]
+        return result

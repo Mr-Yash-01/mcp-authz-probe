@@ -12,9 +12,8 @@ A run of High-severity MCP SDK advisories in 2025-2026 shows this goes wrong in 
 `mcp-authz-probe` tests a running MCP server from the outside, the way an attacker would, and tells
 you which of those rules it breaks, with the spec reference and the fix for each finding.
 
-> **Status: pre-alpha (Day 2 of 18).** The CLI, finding model, check framework and the locked-down
-> HTTP client are in place. No checks are registered yet, so a scan currently reports
-> "No checks ran" and sends nothing.
+> **Status: pre-alpha (Day 3 of 18).** The CLI, check framework, locked-down HTTP client and the
+> first two checks (PRM-001, PRM-002) work. More checks, JSON/SARIF output and the lab follow.
 
 ## Authorised use only
 
@@ -53,6 +52,15 @@ Useful options for `scan`:
 | 1 | At least one failed check at or above `--fail-on` |
 | 2 | Bad input (invalid URL, unknown check id, bad option) |
 | 3 | At least one check could not finish (reported as `error`) |
+
+## Checks available now
+
+| ID | Severity | What it tests |
+| --- | --- | --- |
+| `PRM-001` | high | A request with no token (`server/discover`, or the older `initialize` if the server does not speak MCP 2026-07-28) gets `401` with `WWW-Authenticate: Bearer resource_metadata="...", scope="..."`. A `200` is High; a redirect, a `403`, a missing Bearer challenge, a header that does not parse or a repeated parameter are Medium; a missing `resource_metadata` or `scope` hint is Low. |
+| `PRM-002` | high | The RFC 9728 metadata document is found the way a client finds it (the `resource_metadata` URL if given, otherwise `/.well-known/oauth-protected-resource/<path>` then the root), is a JSON object, and its `resource` is identical to the server URL. Another server, a missing document or a metadata URL on an internal address is High; a trailing-slash difference or a same-origin parent path (allowed only by the individual draft `draft-mcguinness-oauth-rfc9728bis`) is Medium; the same URL spelled differently is Low. |
+
+Both are passive: they send no token. The two checks share one no-token probe (one request, or two for an older server) and one metadata fetch.
 
 ## Planned checks (v1)
 
