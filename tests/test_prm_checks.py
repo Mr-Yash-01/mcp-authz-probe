@@ -1,15 +1,21 @@
-"""PRM-001 and PRM-002 against scripted servers on loopback."""
+"""PRM-001 to PRM-004 against scripted servers on loopback."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
 from mcp_authz_probe import cli
 from mcp_authz_probe.checks import REGISTRY
-from mcp_authz_probe.checks.prm import MetadataResourceMatches, UnauthenticatedChallenge
+from mcp_authz_probe.checks.prm import (
+    AuthorizationServersListed,
+    MetadataResourceMatches,
+    ScopesAreNarrow,
+    UnauthenticatedChallenge,
+)
 from mcp_authz_probe.context import ScanContext
 from mcp_authz_probe.models import Finding, Severity, Status
 from mcp_authz_probe.runner import EXIT_FINDINGS, EXIT_OK, run_check
@@ -35,7 +41,12 @@ def www(value: str, status: int = 401) -> Reply:
 
 def good_server(fake: FakeServer) -> None:
     fake.on("POST", "/mcp", www(f'Bearer resource_metadata="{fake.url("/meta")}", scope="a"'))
-    fake.on("GET", "/meta", Reply.json({"resource": fake.url(), "authorization_servers": []}))
+    document = {
+        "resource": fake.url(),
+        "authorization_servers": [fake.url("/as")],
+        "scopes_supported": ["a"],
+    }
+    fake.on("GET", "/meta", Reply.json(document))
 
 
 def prm001(fake: FakeServer) -> list[Finding]:
@@ -265,6 +276,134 @@ def test_prm002_ssrf_metadata_url(fake: FakeServer) -> None:
     assert "SSRF" in detail
 
 
+# --- PRM-003 and PRM-004 ------------------------------------------------------
+
+
+def serve(fake: FakeServer, scope: str = "", **document: Any) -> ScanContext:
+    fake.on("POST", "/mcp", www(f'Bearer scope="{scope}"' if scope else "Bearer"))
+    fake.on("GET", WK + "/mcp", Reply.json({"resource": fake.url(), **document}))
+    return ctx_for(fake)
+
+
+def prm003(fake: FakeServer, **document: Any) -> list[Finding]:
+    return run_check(serve(fake, **document), AuthorizationServersListed)
+
+
+def prm004(fake: FakeServer, scope: str = "", **document: Any) -> list[Finding]:
+    return run_check(serve(fake, scope, **document), ScopesAreNarrow)
+
+
+def test_prm003_passes(fake: FakeServer) -> None:
+    servers = ["https://auth.example.com", fake.url("/as")]  # loopback http is fine in a lab
+    [finding] = prm003(fake, authorization_servers=servers)
+    assert finding.status is Status.PASS
+    assert "authorization server: https://auth.example.com" in finding.evidence
+
+
+@pytest.mark.parametrize(
+    ("document", "word"),
+    [
+        ({}, "missing"),
+        ({"authorization_servers": []}, "empty"),
+        ({"authorization_servers": "https://auth.example.com"}, "not an array"),
+        ({"authorization_servers": {}}, "not an array"),
+    ],
+)
+def test_prm003_nothing_listed(fake: FakeServer, document: dict[str, Any], word: str) -> None:
+    [(severity, detail)] = failures(prm003(fake, **document))
+    assert severity is Severity.MEDIUM
+    assert f"authorization_servers is {word}" in detail
+
+
+def test_prm003_plain_http_is_high(fake: FakeServer) -> None:
+    servers = ["https://ok.example", "http://auth.example.com"]
+    [(severity, detail)] = failures(prm003(fake, authorization_servers=servers))
+    assert severity is Severity.HIGH
+    assert "http://auth.example.com" in detail
+    assert "ok.example" not in detail
+
+
+@pytest.mark.parametrize(
+    "entry", [42, None, "", "auth.example.com", "https://a.example/?t=1", "https://a.example/#x"]
+)
+def test_prm003_invalid_entry(fake: FakeServer, entry: object) -> None:
+    [(severity, detail)] = failures(prm003(fake, authorization_servers=[entry]))
+    assert severity is Severity.MEDIUM
+    assert "not a valid issuer identifier" in detail
+
+
+def test_prm003_loopback_http_is_not_excused_for_a_remote_target() -> None:
+    from mcp_authz_probe.discovery import PrmDiscovery
+
+    ctx = ScanContext(target=parse_target("https://mcp.example.com/mcp"))
+    document = {"authorization_servers": ["http://127.0.0.1:9000"]}
+    ctx.cached("prm-discovery", lambda: PrmDiscovery((), document=document))
+    [(severity, _)] = failures(run_check(ctx, AuthorizationServersListed))
+    assert severity is Severity.HIGH
+
+
+@pytest.mark.parametrize("check", [AuthorizationServersListed, ScopesAreNarrow])
+def test_no_document_is_an_error_not_a_pass(
+    fake: FakeServer, check: type[AuthorizationServersListed | ScopesAreNarrow]
+) -> None:
+    fake.on("POST", "/mcp", Reply(401))
+    [finding] = run_check(ctx_for(fake), check)
+    assert finding.status is Status.ERROR
+    assert "PRM-002" in finding.detail
+
+
+@pytest.mark.parametrize("scope", ["tools:read", "admin:read", "all-hands:read", "https://x/y.z"])
+def test_prm004_narrow_scopes_pass(fake: FakeServer, scope: str) -> None:
+    [finding] = prm004(fake, scope, scopes_supported=[scope])
+    assert finding.status is Status.PASS
+
+
+@pytest.mark.parametrize("scope", ["*", "files:*", "all", "Full-Access", "admin"])
+def test_prm004_broad_scope(fake: FakeServer, scope: str) -> None:
+    [(severity, detail)] = failures(prm004(fake, scopes_supported=["tools:read", scope]))
+    assert severity is Severity.MEDIUM
+    assert repr(scope) in detail
+    assert "tools:read" not in detail
+
+
+def test_prm004_looks_at_the_challenge_too(fake: FakeServer) -> None:
+    found = failures(prm004(fake, "db:* offline_access", scopes_supported=["tools:read"]))
+    assert [s for s, _ in found] == [Severity.MEDIUM, Severity.LOW]
+
+
+def test_prm004_offline_access_is_low(fake: FakeServer) -> None:
+    found = failures(prm004(fake, scopes_supported=["tools:read", "offline_access"]))
+    [(severity, detail)] = found
+    assert severity is Severity.LOW
+    assert "offline_access" in detail
+
+
+def test_prm004_not_published_is_low(fake: FakeServer) -> None:
+    [(severity, detail)] = failures(prm004(fake))
+    assert severity is Severity.LOW
+    assert "not published" in detail
+
+
+@pytest.mark.parametrize("value", ["tools:read", [1], {"a": 1}])
+def test_prm004_wrong_type(fake: FakeServer, value: object) -> None:
+    [(severity, detail)] = failures(prm004(fake, scopes_supported=value))
+    assert severity is Severity.MEDIUM
+    assert "not an array of strings" in detail
+
+
+@pytest.mark.parametrize("scope", ["a b", "", 'a"b', "a\\b", "caf\u00e9"])
+def test_prm004_malformed_scope(fake: FakeServer, scope: str) -> None:
+    [(severity, detail)] = failures(prm004(fake, scopes_supported=[scope]))
+    assert severity is Severity.LOW
+    assert "not a valid scope name" in detail
+
+
+def test_prm004_long_lists_are_shortened(fake: FakeServer) -> None:
+    scopes = [f"s{i}:*" for i in range(500)]
+    [(_, detail)] = failures(prm004(fake, scopes_supported=scopes))
+    assert "and 495 more" in detail
+
+
 # --- end to end through the CLI --------------------------------------------
 
 
@@ -274,6 +413,8 @@ def test_cli_scan_of_a_good_server_exits_zero(fake: FakeServer) -> None:
     assert result.exit_code == EXIT_OK, result.stdout
     assert "PASS  PRM-001" in result.stdout
     assert "PASS  PRM-002" in result.stdout
+    assert "PASS  PRM-003" in result.stdout
+    assert "PASS  PRM-004" in result.stdout
 
 
 def test_cli_scan_of_a_bad_server_exits_one(fake: FakeServer) -> None:

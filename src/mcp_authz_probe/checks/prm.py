@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import ClassVar, Final
 
+from mcp_authz_probe.as_metadata import advertised_servers, insecure_url
 from mcp_authz_probe.challenge import Challenge
 from mcp_authz_probe.checks.base import Check
 from mcp_authz_probe.checks.registry import register
@@ -20,6 +22,7 @@ from mcp_authz_probe.discovery import (
 from mcp_authz_probe.models import Finding, Severity
 from mcp_authz_probe.safehttp import Response
 from mcp_authz_probe.target import TargetError, parse_target
+from mcp_authz_probe.text import safe_text
 
 HTTP_UNAUTHORIZED: Final = 401
 HTTP_FORBIDDEN: Final = 403
@@ -258,3 +261,162 @@ class MetadataResourceMatches(Check):
             return [self.passed("resource is identical to the server URL", evidence)]
         severity, why = _MATCH_RESULT[match]
         return [self.failed(f"resource {resource!r} {why}", evidence, severity)]
+
+
+def _shown(values: Sequence[object]) -> str:
+    """A short, safe list of server-chosen values for a finding."""
+    shown = ", ".join(repr(safe_text(v, max_len=100)) for v in values[:5])
+    return shown + (f" and {len(values) - 5} more" if len(values) > 5 else "")  # noqa: PLR2004
+
+
+_NO_DOCUMENT: Final = "there is no metadata document to check (see PRM-002)"
+
+
+@register
+class AuthorizationServersListed(Check):
+    id: ClassVar[str] = "PRM-003"
+    title: ClassVar[str] = "Resource metadata names at least one HTTPS authorization server"
+    severity: ClassVar[Severity] = Severity.HIGH
+    spec_refs: ClassVar[tuple[str, ...]] = (
+        "MCP authorization: Authorization Server Location",
+        "MCP authorization: Communication Security",
+        "RFC 9728 s2",
+        "RFC 8414 s2",
+    )
+    remediation: ClassVar[str] = (
+        "Set 'authorization_servers' to a JSON array with the issuer identifier of each "
+        'authorization server, for example ["https://auth.example.com"]. Each must be an '
+        "https URL without a query or fragment."
+    )
+
+    def run(self, ctx: ScanContext) -> Sequence[Finding]:
+        document = discover_prm(ctx).document
+        if document is None:
+            return [self.errored(_NO_DOCUMENT)]
+        value = document.get("authorization_servers")
+        if not isinstance(value, list) or not value:
+            state = "missing" if value is None else "empty" if value == [] else "not an array"
+            return [
+                self.failed(
+                    f"authorization_servers is {state}. MCP requires at least one entry; without "
+                    "it clients cannot sign in, or fall back to guessing.",
+                    severity=Severity.MEDIUM,
+                )
+            ]
+        servers = advertised_servers(document)
+        evidence = [f"authorization server: {s.issuer}" for s in servers]
+        findings: list[Finding] = []
+        invalid = [s for s in servers if s.parsed is None]
+        if invalid:
+            reasons = "; ".join(sorted({s.problem or "" for s in invalid}))
+            findings.append(
+                self.failed(
+                    f"not a valid issuer identifier: {_shown([s.issuer for s in invalid])} "
+                    f"({reasons}).",
+                    evidence,
+                    Severity.MEDIUM,
+                )
+            )
+        plain = [s.issuer for s in servers if s.parsed and insecure_url(s.issuer, ctx.target)]
+        if plain:
+            findings.append(
+                self.failed(
+                    f"authorization server without https: {_shown(plain)}. Anyone on the network "
+                    "path can replace its metadata and collect codes and tokens.",
+                    evidence,
+                )
+            )
+        return findings or [self.passed(f"{len(servers)} authorization server(s)", evidence)]
+
+
+# RFC 6749 s3.3 scope-token: visible ASCII except the double quote and backslash.
+_SCOPE_TOKEN_RE: Final = re.compile(r"[\x21\x23-\x5b\x5d-\x7e]+")
+# Whole-scope names that grant everything. Matched exactly: "admin:read" is a real, narrow scope.
+_OMNIBUS: Final = frozenset(
+    {"all", "admin", "root", "superuser", "full", "full-access", "full_access", "fullaccess"}
+)
+_OFFLINE: Final = "offline_access"
+
+
+def _is_broad(scope: str) -> bool:
+    return "*" in scope or scope.lower() in _OMNIBUS
+
+
+@register
+class ScopesAreNarrow(Check):
+    id: ClassVar[str] = "PRM-004"
+    title: ClassVar[str] = "Advertised scopes have no wildcard, catch-all or offline_access"
+    severity: ClassVar[Severity] = Severity.MEDIUM
+    spec_refs: ClassVar[tuple[str, ...]] = (
+        "MCP authorization: Scope Selection Strategy",
+        "MCP authorization: Refresh Tokens",
+        "MCP security best practices: Scope Minimization",
+        "RFC 9728 s2",
+        "RFC 6749 s3.3",
+    )
+    remediation: ClassVar[str] = (
+        "List only the small set of scopes needed for basic use in 'scopes_supported', such as "
+        '["tools:read"], and ask for more with a scope challenge when a tool needs it. Remove '
+        "wildcard and catch-all scopes, and leave offline_access to the client and the "
+        "authorization server."
+    )
+
+    def run(self, ctx: ScanContext) -> Sequence[Finding]:
+        document = discover_prm(ctx).document
+        if document is None:
+            return [self.errored(_NO_DOCUMENT)]
+        findings: list[Finding] = []
+        published = document.get("scopes_supported")
+        scopes: list[str] = []
+        if published is None:
+            findings.append(
+                self.failed(
+                    "scopes_supported is not published. RFC 9728 recommends it, and clients use "
+                    "it when a challenge names no scope.",
+                    severity=Severity.LOW,
+                )
+            )
+        elif isinstance(published, list) and all(isinstance(s, str) for s in published):
+            scopes = published
+        else:
+            findings.append(self.failed("scopes_supported is not an array of strings."))
+        bearer = probe_unauthenticated(ctx).challenges.bearer()
+        challenged = ((bearer.param("scope") if bearer else None) or "").split()
+        evidence = [f"scopes_supported: {' '.join(scopes)}", f"challenge: {' '.join(challenged)}"]
+        findings += self._check_scopes(scopes, challenged, evidence)
+        return findings or [self.passed("the advertised scopes look narrow", evidence)]
+
+    def _check_scopes(
+        self, scopes: list[str], challenged: list[str], evidence: list[str]
+    ) -> list[Finding]:
+        findings: list[Finding] = []
+        every = list(dict.fromkeys(scopes + challenged))
+        broad = [s for s in every if _is_broad(s)]
+        if broad:
+            findings.append(
+                self.failed(
+                    f"wildcard or catch-all scope: {_shown(broad)}. Clients may request every "
+                    "advertised scope, so one stolen token would open everything.",
+                    evidence,
+                )
+            )
+        if _OFFLINE in every:
+            findings.append(
+                self.failed(
+                    "offline_access is advertised. MCP servers should not ask for it: refresh "
+                    "tokens are between the client and the authorization server.",
+                    evidence,
+                    Severity.LOW,
+                )
+            )
+        malformed = [s for s in scopes if not _SCOPE_TOKEN_RE.fullmatch(s)]
+        if malformed:
+            findings.append(
+                self.failed(
+                    f"not a valid scope name: {_shown(malformed)}. Each array item must be one "
+                    "scope without spaces, quotes or backslashes.",
+                    evidence,
+                    Severity.LOW,
+                )
+            )
+        return findings
